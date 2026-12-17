@@ -7,6 +7,7 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# This image is rebuilt weekly by the publish-docker-images workflow to pick up Debian security updates.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       gcc build-essential libxml2-dev libxslt-dev ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*

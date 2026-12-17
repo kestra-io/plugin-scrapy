@@ -9,19 +9,30 @@ on:
       - dockerfiles/*
     branches:
       - main
+  schedule:
+    # Weekly rebuild (Monday 04:00 UTC) to pick up Debian security updates
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
 
 jobs:
   changes:
     name: Dockerfile changes
     runs-on: ubuntu-latest
     outputs:
-      dockerfiles: ${{ steps.filter.outputs.dockerfiles_files }}
-      dockerfiles_changed: ${{ steps.filter.outputs.dockerfiles }}
+      dockerfiles: ${{ steps.all.outputs.dockerfiles || steps.filter.outputs.dockerfiles_files }}
+      dockerfiles_changed: ${{ steps.all.outputs.changed || steps.filter.outputs.dockerfiles }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: List all Dockerfiles (scheduled or manual run)
+        id: all
+        if: github.event_name != 'push'
+        run: |
+          echo "dockerfiles=$(ls dockerfiles/*.Dockerfile | jq -R . | jq -cs .)" >> $GITHUB_OUTPUT
+          echo "changed=true" >> $GITHUB_OUTPUT
       - uses: dorny/paths-filter@v4
         id: filter
+        if: github.event_name == 'push'
         with:
           list-files: json
           filters: |
@@ -29,7 +40,7 @@ jobs:
               - added|modified: 'dockerfiles/*.Dockerfile'
       - name: Generate Markdown Summary
         run: |
-          echo New/modified Dockerfiles: ${{ steps.filter.outputs.dockerfiles_files }} >> $GITHUB_STEP_SUMMARY
+          echo New/modified Dockerfiles: ${{ steps.all.outputs.dockerfiles || steps.filter.outputs.dockerfiles_files }} >> $GITHUB_STEP_SUMMARY
 
   ghcr:
     needs: [changes]
