@@ -12,9 +12,10 @@ on:
     - cron: '0 4 * * 1'
   workflow_dispatch:
 
-# One publish at a time, so an older build can never overwrite a newer :latest. Running builds are never cancelled.
+# One publish at a time on main, so an older build can never overwrite a newer :latest. Running builds are never
+# cancelled. Keyed on the ref so that a manual run from another branch (which builds nothing) cannot replace a pending main run.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

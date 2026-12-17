@@ -26,11 +26,13 @@ ENV VIRTUAL_ENV=/opt/venv \
 # Locked Python dependencies: edit scrapy-requirements.in, then recompile this file (command in its header).
 COPY dockerfiles/scrapy-requirements.txt /tmp/scrapy-requirements.txt
 
-# The base image ships its own pip/setuptools/wheel in /usr/local, which the venv install below never touches.
-RUN /usr/local/bin/python -m pip install --no-cache-dir --upgrade -c /tmp/scrapy-requirements.txt pip setuptools wheel
+# The base image's own pip/setuptools/wheel in /usr/local are never used (PATH points to the venv, and `python -m venv`
+# bootstraps pip from ensurepip) and only add outdated packages to image scans: remove them.
+RUN /usr/local/bin/python -m pip uninstall -y pip setuptools wheel
 
 RUN python -m venv /opt/venv \
- && pip install --no-cache-dir -r /tmp/scrapy-requirements.txt \
+ && pip install --no-cache-dir --require-hashes --no-deps -r /tmp/scrapy-requirements.txt \
+ && pip check \
  && rm /tmp/scrapy-requirements.txt \
  && chown -R kestra:kestra /opt/venv
 
