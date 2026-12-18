@@ -1,74 +1,148 @@
 name: Publish docker images
-description: automatically build and publishes the docker images provided by Kestra in directory dockerfiles
-permissions:
-  contents: read
-  pull-requests: write
+# Builds, smoke-tests and publishes the Docker images defined in the dockerfiles directory.
+permissions: {}
 on:
   push:
     paths:
       - dockerfiles/*
     branches:
       - main
+  schedule:
+    # Weekly rebuild (Monday 04:00 UTC) to pick up Debian security updates
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+  # Pull requests (Dependabot lock bumps included) build and smoke-test the images without pushing,
+  # so a broken image fails before merge instead of on main.
+  pull_request:
+    paths:
+      - dockerfiles/**
+      - .github/workflows/publish-docker-images.yml
+
+# One publish at a time on main, so an older build can never overwrite a newer :latest. Running main builds are never
+# cancelled; a pull request build is replaced by its next push. Keyed on the ref so that a manual run from another branch
+# (which builds nothing) or a pull request cannot replace a pending main run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  changes:
-    name: Dockerfile changes
+  dockerfiles:
+    name: List Dockerfiles
+    # Only main publishes images, whatever the trigger: a manual run from another branch builds nothing.
+    # A pull request builds and smoke-tests, but never pushes.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
-      dockerfiles: ${{ steps.filter.outputs.dockerfiles_files }}
-      dockerfiles_changed: ${{ steps.filter.outputs.dockerfiles }}
+      dockerfiles: ${{ steps.list.outputs.dockerfiles }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v4
-        id: filter
-        with:
-          list-files: json
-          filters: |
-            dockerfiles:
-              - added|modified: 'dockerfiles/*.Dockerfile'
-      - name: Generate Markdown Summary
+      - name: List Dockerfiles
+        id: list
+        # Every image is rebuilt on each run: shared files (lock files, entrypoint, smoke tests) can change any image.
         run: |
-          echo New/modified Dockerfiles: ${{ steps.filter.outputs.dockerfiles_files }} >> $GITHUB_STEP_SUMMARY
+          files="$(find dockerfiles -maxdepth 1 -name '*.Dockerfile' | sort)"
+          echo "dockerfiles=$(printf '%s\n' "$files" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+          echo "Dockerfiles to build: $(printf '%s\n' "$files" | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"
 
   ghcr:
-    needs: [changes]
-    if: ${{ needs.changes.outputs.dockerfiles_changed == 'true' }}
+    name: Build, test and push
+    needs: [dockerfiles]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     strategy:
+      fail-fast: false
       matrix:
-        image: ${{ fromJson(needs.changes.outputs.dockerfiles) }}
+        dockerfile: ${{ fromJson(needs.dockerfiles.outputs.dockerfiles) }}
     steps:
-      - name: checkout
+      - name: Check Slack webhook
+        id: slack
+        env:
+          SLACK_PLUGINS_WEBHOOK_URL: ${{ secrets.SLACK_PLUGINS_WEBHOOK_URL }}
+        run: echo "enabled=$([ -n "$SLACK_PLUGINS_WEBHOOK_URL" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
         uses: actions/checkout@v7
 
       - name: Set up QEMU
+        if: github.event_name != 'pull_request'
         uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
       - name: GHCR Login
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - id: image-tag  # example output: "ghcr.io/kestra-io/scrapy:latest"
+      # example tags: "ghcr.io/kestra-io/scrapy:latest,ghcr.io/kestra-io/scrapy:20261221-1a2b3c4"
+      - name: Image name and tags
+        id: meta
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
         run: |
-          export IMAGE=$(basename ${{ matrix.image }} .Dockerfile)
-          echo "image_url=ghcr.io/kestra-io/$IMAGE:latest" >> $GITHUB_OUTPUT
-          echo "file=${{ matrix.image }}" >> $GITHUB_OUTPUT
+          name="$(basename "$DOCKERFILE" .Dockerfile)"
+          image="ghcr.io/kestra-io/$name"
+          # :latest moves on every build. The dated tag is never reused, so users can pin back to a previous build.
+          echo "tags=$image:latest,$image:$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "smoke_test=dockerfiles/$name.smoke-test.sh" >> "$GITHUB_OUTPUT"
+
+      # The amd64 layers built here are reused from the builder cache by the push below, so the tested image is the pushed one.
+      - name: Build image for the smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: smoke-test:local
+
+      - name: Smoke test
+        env:
+          SMOKE_TEST: ${{ steps.meta.outputs.smoke_test }}
+        run: |
+          if [ -f "$SMOKE_TEST" ]; then
+            docker run --rm -i smoke-test:local "sh -s" < "$SMOKE_TEST"
+          else
+            echo "No $SMOKE_TEST found, only checking that the image starts."
+            docker run --rm smoke-test:local
+          fi
 
       - name: Build and push Docker image
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v7
         with:
           context: .
           push: true
-          tags: ${{ steps.image-tag.outputs.image_url }}
-          file: ${{ steps.image-tag.outputs.file }}
+          tags: ${{ steps.meta.outputs.tags }}
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
+
+      - name: Slack - Notify on failure
+        if: failure() && github.event_name != 'pull_request' && steps.slack.outputs.enabled == 'true'
+        uses: kestra-io/actions/composite/slack-status@main
+        with:
+          webhook-url: ${{ secrets.SLACK_PLUGINS_WEBHOOK_URL }}
+          extra-text: 'Docker image ${{ matrix.dockerfile }} was not published, :latest still points to the previous build.'
+
+  keepalive:
+    name: Keep the weekly schedule enabled
+    # GitHub disables the schedule of a public repository's workflow after 60 days without repository activity.
+    # Re-enabling the workflow through the API on each scheduled run keeps that from happening.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/publish-docker-images.yml/enable"

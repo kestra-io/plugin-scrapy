@@ -1,0 +1,13 @@
+# Direct dependencies of the scrapy image. Compile the lock file after any change:
+#   uv pip compile dockerfiles/scrapy-requirements.in --universal --python-version 3.11 --generate-hashes -o dockerfiles/scrapy-requirements.txt
+# Packaging tooling is pinned too, and every artifact is hash-checked, so a rebuild never changes the Python packages
+# users run without a reviewed commit.
+pip
+setuptools>=84.1.0
+wheel
+uv
+scrapy>=2.12
+itemadapter
+scrapy-playwright
+pillow
+pandas

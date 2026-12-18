@@ -7,6 +7,8 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# OS packages are left unpinned on purpose: the publish-docker-images workflow rebuilds this image weekly
+# to pick up Debian security updates. Python packages are pinned in scrapy-requirements.txt instead.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       gcc build-essential libxml2-dev libxslt-dev ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -21,17 +23,17 @@ ENV VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
     PLAYWRIGHT_BROWSERS_PATH=/home/kestra/.cache/ms-playwright
 
-# The base image ships its own pip/setuptools/wheel in /usr/local, which the venv upgrade below never touches.
-RUN /usr/local/bin/python -m pip install --no-cache-dir --upgrade pip "setuptools>=84.1.0" wheel
+# Locked Python dependencies: edit scrapy-requirements.in, then recompile this file (command in its header).
+COPY dockerfiles/scrapy-requirements.txt /tmp/scrapy-requirements.txt
+
+# The base image's own pip/setuptools/wheel in /usr/local are never used (PATH points to the venv, and `python -m venv`
+# bootstraps pip from ensurepip) and only add outdated packages to image scans: remove them.
+RUN /usr/local/bin/python -m pip uninstall -y pip setuptools wheel
 
 RUN python -m venv /opt/venv \
- && pip install --no-cache-dir --upgrade pip setuptools wheel uv \
- && uv pip install \
-    "scrapy>=2.12" \
-    itemadapter \
-    scrapy-playwright \
-    pillow \
-    pandas \
+ && pip install --no-cache-dir --require-hashes --no-deps -r /tmp/scrapy-requirements.txt \
+ && pip check \
+ && rm /tmp/scrapy-requirements.txt \
  && chown -R kestra:kestra /opt/venv
 
 COPY --chmod=0755 dockerfiles/kestra-entrypoint.sh /usr/local/bin/kestra-entrypoint.sh
