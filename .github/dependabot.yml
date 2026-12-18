@@ -57,8 +57,11 @@ updates:
         update-types: ["minor", "patch"]
         patterns: ["*"]
 
-  # Maintain the locked Python dependencies of the Docker images (dockerfiles/*-requirements.txt)
-  - package-ecosystem: "pip"
+  # Maintain the locked Python dependencies of the Docker images (dockerfiles/*-requirements.txt).
+  # "uv", not "pip": the locks come from `uv pip compile --universal --python-version 3.11`. The uv updater re-runs that
+  # command with the flags from the lock header, while the pip updater re-resolves with pip-compile on its own Python
+  # and drops the 3.11-only lines.
+  - package-ecosystem: "uv"
     directory: "/dockerfiles"
     schedule:
       interval: "daily"
@@ -79,7 +82,7 @@ updates:
       security-updates:
         applies-to: security-updates
         patterns: ["*"]
-      pip-minor-patch:
+      uv-minor-patch:
         applies-to: version-updates
         update-types: ["minor", "patch"]
         patterns: ["*"]
